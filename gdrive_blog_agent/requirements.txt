@@ -1,0 +1,30 @@
+# LangGraph / LangChain
+langgraph>=0.2.0
+langchain-openai>=0.1.0
+langchain-google-genai>=2.0.0
+langchain-core>=0.2.0
+langchain-community>=0.2.0
+
+# Google Drive API
+google-auth>=2.20.0
+google-auth-oauthlib>=1.0.0
+google-api-python-client>=2.90.0
+
+# PDF text extraction
+pypdf>=3.0.0
+
+# Pydantic
+pydantic>=2.0.0
+
+# Streamlit frontend
+streamlit>=1.30.0
+pandas>=2.0.0
+
+# Environment
+python-dotenv>=1.0.0
+
+# Optional: Tavily for supplemental web research
+# pip install langchain-community[tavily]
+
+# Optional: Gemini image generation
+# pip install google-genai>=0.5.0
