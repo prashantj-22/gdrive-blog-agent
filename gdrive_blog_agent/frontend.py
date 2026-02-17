@@ -156,23 +156,6 @@ def render_markdown_with_local_images(md: str):
         i += 1
 
 
-# ============================================================
-# Past blogs helpers
-# ============================================================
-
-def list_past_blogs() -> List[Path]:
-    output_dir = config.OUTPUT_DIR
-    if not output_dir.exists():
-        return []
-    files = [p for p in output_dir.glob("*.md") if p.is_file()]
-    files.sort(key=lambda p: p.stat().st_mtime, reverse=True)
-    return files
-
-
-def read_md_file(p: Path) -> str:
-    return p.read_text(encoding="utf-8", errors="replace")
-
-
 def extract_title_from_md(md: str, fallback: str) -> str:
     for line in md.splitlines():
         if line.startswith("# "):
@@ -212,45 +195,6 @@ with st.sidebar:
         for err in errors:
             st.error(err)
 
-    # Past blogs
-    st.divider()
-    st.subheader("Past blogs")
-
-    past_files = list_past_blogs()
-    if not past_files:
-        st.caption("No saved blogs found.")
-        selected_md_file = None
-    else:
-        options: List[str] = []
-        file_by_label: Dict[str, Path] = {}
-        for p in past_files[:50]:
-            try:
-                md_text = read_md_file(p)
-                title = extract_title_from_md(md_text, p.stem)
-            except Exception:
-                title = p.stem
-            label = f"{title}  ·  {p.name}"
-            options.append(label)
-            file_by_label[label] = p
-
-        selected_label = st.radio(
-            "Select a blog to load",
-            options=options,
-            index=0,
-            label_visibility="collapsed",
-        )
-        selected_md_file = file_by_label.get(selected_label)
-
-        if st.button("Load selected blog"):
-            if selected_md_file:
-                md_text = read_md_file(selected_md_file)
-                st.session_state["last_out"] = {
-                    "plan": None,
-                    "drive_files": [],
-                    "evidence": [],
-                    "image_specs": [],
-                    "final": md_text,
-                }
 
 
 # Storage for latest run

@@ -26,26 +26,30 @@ An agentic AI pipeline that fetches raw content from Google Drive folders and ge
 pip install -r gdrive_blog_agent/requirements.txt
 ```
 
-### 2. Google Drive OAuth credentials
-
-1. Go to [Google Cloud Console](https://console.cloud.google.com/) > **APIs & Services** > **Credentials**
-2. Create an **OAuth 2.0 Client ID** (type: Web application or Desktop)
-3. Add `http://localhost:8090/` as an **Authorized redirect URI**
-4. Enable the **Google Drive API** in your GCP project
-5. Download the credentials JSON and save it as `gdrive_blog_agent/credentials.json`
-
-> A `credentials.json` is already included with default OAuth client settings.
-
-### 3. Configure `.env`
+### 2. Configure `.env`
 
 Copy and edit the environment file:
 
 ```bash
-cp gdrive_blog_agent/.env.example gdrive_blog_agent/.env
+cp .env.example .env
 ```
+
+#### Google Drive OAuth credentials
+
+1. Go to [Google Cloud Console](https://console.cloud.google.com/) > **APIs & Services** > **Credentials**
+2. Create an **OAuth 2.0 Client ID** (type: Web application)
+3. Add `http://localhost:8090/` as an **Authorized redirect URI**
+4. Enable the **Google Drive API** in your GCP project
+5. Copy the client ID, project ID, and client secret into your `.env` file
+
+The `credentials.json` file is **auto-generated** from these env vars at startup — no need to manage it manually.
 
 | Variable | Required | Description |
 |----------|----------|-------------|
+| `GDRIVE_CLIENT_ID` | Yes | OAuth client ID from Google Cloud Console |
+| `GDRIVE_PROJECT_ID` | Yes | GCP project ID |
+| `GDRIVE_CLIENT_SECRET` | Yes | OAuth client secret |
+| `GDRIVE_REDIRECT_URIS` | No | Comma-separated redirect URIs (default: `http://localhost:8090/`) |
 | `LLM_PROVIDER` | Yes | `gemini` (default) or `openai` |
 | `GOOGLE_API_KEY` | If using Gemini | Get from [aistudio.google.com/apikey](https://aistudio.google.com/apikey) |
 | `OPENAI_API_KEY` | If using OpenAI | Your OpenAI API key |
@@ -53,7 +57,7 @@ cp gdrive_blog_agent/.env.example gdrive_blog_agent/.env
 | `OPENAI_MODEL` | No | Default: `gpt-4.1-mini` |
 | `TAVILY_API_KEY` | No | For supplemental web research |
 
-### 4. Run
+### 3. Run
 
 ```bash
 streamlit run gdrive_blog_agent/frontend.py
@@ -86,7 +90,7 @@ gdrive_blog_agent/
 ├── gdrive_client.py     # Google Drive OAuth + file fetching
 ├── backend.py           # LangGraph pipeline (7 nodes)
 ├── frontend.py          # Streamlit UI
-├── credentials.json     # OAuth client credentials (do not commit to public repos)
+├── credentials.json     # OAuth client credentials (auto-generated from .env, gitignored)
 ├── token.json           # Cached OAuth token (auto-generated, gitignored)
 ├── requirements.txt     # Python dependencies
 ├── .env                 # Environment variables (not committed)

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 
@@ -14,6 +15,41 @@ _PKG_DIR = Path(__file__).resolve().parent
 GDRIVE_CREDENTIALS_FILE = Path(os.getenv("GDRIVE_CREDENTIALS_FILE", str(_PKG_DIR / "credentials.json")))
 GDRIVE_TOKEN_FILE = Path(os.getenv("GDRIVE_TOKEN_FILE", str(_PKG_DIR / "token.json")))
 GDRIVE_SCOPES = ["https://www.googleapis.com/auth/drive"]
+
+
+def _ensure_credentials_file() -> None:
+    """Generate credentials.json from env vars if it doesn't exist."""
+    if GDRIVE_CREDENTIALS_FILE.exists():
+        return
+
+    client_id = os.getenv("GDRIVE_CLIENT_ID", "")
+    client_secret = os.getenv("GDRIVE_CLIENT_SECRET", "")
+    if not client_id or not client_secret:
+        return
+
+    redirect_uris = [
+        u.strip()
+        for u in os.getenv("GDRIVE_REDIRECT_URIS", "http://localhost:8090/").split(",")
+        if u.strip()
+    ]
+
+    credentials = {
+        "web": {
+            "client_id": client_id,
+            "project_id": os.getenv("GDRIVE_PROJECT_ID", ""),
+            "auth_uri": "https://accounts.google.com/o/oauth2/auth",
+            "token_uri": "https://oauth2.googleapis.com/token",
+            "auth_provider_x509_cert_url": "https://www.googleapis.com/oauth2/v1/certs",
+            "client_secret": client_secret,
+            "redirect_uris": redirect_uris,
+        }
+    }
+
+    GDRIVE_CREDENTIALS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    GDRIVE_CREDENTIALS_FILE.write_text(json.dumps(credentials, indent=2))
+
+
+_ensure_credentials_file()
 
 # Default folder IDs
 DEFAULT_SOURCE_FOLDER_ID = "18BLoYEzkKvHVyCe0tylsFXiF801aK7dd"
