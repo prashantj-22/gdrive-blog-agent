@@ -96,12 +96,14 @@ _MD_IMG_RE = re.compile(r"!\[(?P<alt>[^\]]*)\]\((?P<src>[^)]+)\)")
 _CAPTION_LINE_RE = re.compile(r"^\*(?P<cap>.+)\*$")
 
 
-def _resolve_image_path(src: str) -> Path:
+def _resolve_image_path(src: str, base_dir: Optional[Path] = None) -> Path:
     src = src.strip().lstrip("./")
+    if base_dir:
+        return (base_dir / src).resolve()
     return Path(src).resolve()
 
 
-def render_markdown_with_local_images(md: str):
+def render_markdown_with_local_images(md: str, base_dir: Optional[Path] = None):
     matches = list(_MD_IMG_RE.finditer(md))
     if not matches:
         st.markdown(md, unsafe_allow_html=False)
@@ -147,7 +149,7 @@ def render_markdown_with_local_images(md: str):
         if src.startswith("http://") or src.startswith("https://"):
             st.image(src, caption=caption or (alt or None), use_container_width=True)
         else:
-            img_path = _resolve_image_path(src)
+            img_path = _resolve_image_path(src, base_dir)
             if img_path.exists():
                 st.image(str(img_path), caption=caption or (alt or None), use_container_width=True)
             else:
@@ -162,6 +164,33 @@ def extract_title_from_md(md: str, fallback: str) -> str:
             t = line[2:].strip()
             return t or fallback
     return fallback
+
+
+def list_past_runs() -> List[Dict[str, Any]]:
+    """List past blog runs from the output directory."""
+    output_dir = config.OUTPUT_DIR
+    if not output_dir.exists():
+        return []
+    runs = []
+    for d in sorted(output_dir.iterdir(), reverse=True):
+        if not d.is_dir() or d.name == "images":
+            continue
+        md_files = list(d.glob("*.md"))
+        if not md_files:
+            continue
+        md_path = md_files[0]
+        md_text = md_path.read_text(encoding="utf-8", errors="replace")
+        title = extract_title_from_md(md_text, d.name)
+        # Extract date from folder name (YYYYMMDD_HHMMSS_...)
+        date_str = d.name[:15] if len(d.name) >= 15 else d.name
+        runs.append({
+            "dir": d,
+            "md_path": md_path,
+            "md_text": md_text,
+            "title": title,
+            "date_str": date_str,
+        })
+    return runs
 
 
 # ============================================================
@@ -195,6 +224,22 @@ with st.sidebar:
         for err in errors:
             st.error(err)
 
+    # Previous blogs
+    st.divider()
+    st.subheader("Previous Blogs")
+    past_runs = list_past_runs()
+    if not past_runs:
+        st.caption("No previous blogs found.")
+    else:
+        labels = [f"{r['title']}  ·  {r['date_str']}" for r in past_runs]
+        selected_idx = st.selectbox(
+            "Select a blog to view",
+            range(len(labels)),
+            format_func=lambda i: labels[i],
+        )
+        if st.button("View selected blog"):
+            selected_run = past_runs[selected_idx]
+            st.session_state["view_past_run"] = selected_run
 
 
 # Storage for latest run
@@ -389,7 +434,7 @@ if out:
         if not final_md:
             st.warning("No final markdown found.")
         else:
-            render_markdown_with_local_images(final_md)
+            render_markdown_with_local_images(final_md, base_dir=Path(run_dir) if run_dir else None)
 
             plan_obj = out.get("plan")
             if hasattr(plan_obj, "blog_title"):
@@ -449,3 +494,38 @@ if out:
         st.text_area("Event log", value="\n\n".join(st.session_state["logs"][-80:]), height=520)
 else:
     st.info("Enter a Google Drive folder ID and click **Generate Blog**.")
+
+# --- Render selected past blog (from sidebar) ---
+past_run = st.session_state.get("view_past_run")
+if past_run and not out:
+    col_title, col_close = st.columns([0.93, 0.07])
+    with col_title:
+        st.subheader(f"Previous Blog: {past_run['title']}")
+    with col_close:
+        if st.button("\u2715", key="close_past_blog", help="Close preview"):
+            del st.session_state["view_past_run"]
+            st.rerun()
+    st.caption(f"Output folder: `{past_run['dir']}`")
+    render_markdown_with_local_images(past_run["md_text"], base_dir=past_run["dir"])
+
+    md_filename = past_run["md_path"].name
+    col1, col2 = st.columns(2)
+    with col1:
+        st.download_button(
+            "Download Markdown",
+            data=past_run["md_text"].encode("utf-8"),
+            file_name=md_filename,
+            mime="text/markdown",
+            key="history_download_md",
+        )
+    with col2:
+        images_dir = past_run["dir"] / "images"
+        if images_dir.exists():
+            bundle = bundle_zip(past_run["md_text"], md_filename, images_dir)
+            st.download_button(
+                "Download Bundle (MD + images)",
+                data=bundle,
+                file_name=md_filename.replace(".md", "_bundle.zip"),
+                mime="application/zip",
+                key="history_download_zip",
+            )
