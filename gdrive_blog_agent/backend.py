@@ -18,7 +18,11 @@ from gdrive_blog_agent.schemas import (
     ImageSpec, GlobalImagePlan,
     DriveFile, ContentAnalysis,
 )
-from gdrive_blog_agent.gdrive_client import fetch_folder_contents, upload_folder_to_drive
+from gdrive_blog_agent.gdrive_client import (
+    fetch_folder_contents,
+    fetch_local_folder_contents,
+    upload_folder_to_drive,
+)
 
 
 # ============================================================
@@ -42,7 +46,8 @@ def _build_llm():
 # ============================================================
 
 class State(TypedDict):
-    folder_id: str
+    folder_id: str          # Drive folder ID, local path, or "" for upload
+    source_type: str        # "gdrive" | "local" | "upload"
 
     # Drive ingest
     drive_files: List[dict]
@@ -89,9 +94,16 @@ llm = _build_llm()
 # ============================================================
 
 def drive_ingest(state: State) -> dict:
-    """Fetch and parse all files from the specified Google Drive folder."""
-    folder_id = state["folder_id"]
-    files = fetch_folder_contents(folder_id)
+    """Fetch and parse all files from the specified source (Drive, local, or pre-uploaded)."""
+    source_type = state.get("source_type", "gdrive")
+
+    if source_type == "upload":
+        # Files were pre-populated by the frontend; just compute the summary.
+        files = [DriveFile(**f) for f in state.get("drive_files", [])]
+    elif source_type == "local":
+        files = fetch_local_folder_contents(state["folder_id"])
+    else:  # "gdrive"
+        files = fetch_folder_contents(state["folder_id"])
 
     summaries = []
     for f in files:

@@ -89,6 +89,8 @@ def list_files_in_folder(service, folder_id: str) -> List[dict]:
             fields="nextPageToken, files(id, name, mimeType, modifiedTime, size)",
             pageSize=100,
             pageToken=page_token,
+            supportsAllDrives=True,
+            includeItemsFromAllDrives=True,
         ).execute()
 
         results.extend(resp.get("files", []))
@@ -121,7 +123,7 @@ def _export_google_sheet(service, file_id: str) -> str:
 
 def _download_file_bytes(service, file_id: str) -> bytes:
     """Download a binary file from Drive."""
-    request = service.files().get_media(fileId=file_id)
+    request = service.files().get_media(fileId=file_id, supportsAllDrives=True)
     buf = io.BytesIO()
     downloader = MediaIoBaseDownload(buf, request)
     done = False
@@ -203,6 +205,133 @@ def fetch_folder_contents(
                 error=error,
             )
         )
+
+    return drive_files
+
+
+# ============================================================
+# Local folder ingestion
+# ============================================================
+
+_EXT_MAP = {
+    ".txt":  ("text/plain",       FileType.PLAIN_TEXT),
+    ".md":   ("text/markdown",    FileType.PLAIN_TEXT),
+    ".rst":  ("text/plain",       FileType.PLAIN_TEXT),
+    ".pdf":  ("application/pdf",  FileType.PDF),
+    ".csv":  ("text/csv",         FileType.SPREADSHEET),
+    ".tsv":  ("text/tsv",         FileType.SPREADSHEET),
+    ".json": ("application/json", FileType.PLAIN_TEXT),
+    ".yaml": ("text/yaml",        FileType.PLAIN_TEXT),
+    ".yml":  ("text/yaml",        FileType.PLAIN_TEXT),
+}
+
+
+def _read_local_file(file_path: Path) -> tuple[str, str | None]:
+    """Return (content, error_or_None) for a local file."""
+    suffix = file_path.suffix.lower()
+    _, file_type = _EXT_MAP.get(suffix, ("", FileType.UNKNOWN))
+    try:
+        if file_type == FileType.PDF:
+            from pypdf import PdfReader
+            reader = PdfReader(str(file_path))
+            pages = [page.extract_text() or "" for page in reader.pages]
+            return "\n\n".join(pages), None
+        else:
+            return file_path.read_text(encoding="utf-8", errors="replace"), None
+    except Exception as e:
+        return "", f"Failed to read: {e}"
+
+
+def fetch_local_folder_contents(folder_path: str | Path) -> List[DriveFile]:
+    """
+    Read all supported files from a local folder.
+    Returns a list of DriveFile objects (same schema as Drive ingest).
+    """
+    folder = Path(folder_path)
+    if not folder.exists() or not folder.is_dir():
+        raise ValueError(f"Local folder not found: {folder}")
+
+    drive_files: List[DriveFile] = []
+
+    for file_path in sorted(folder.iterdir()):
+        if not file_path.is_file():
+            continue
+        suffix = file_path.suffix.lower()
+        mime_type, file_type = _EXT_MAP.get(suffix, ("application/octet-stream", FileType.UNKNOWN))
+        if file_type == FileType.UNKNOWN:
+            drive_files.append(DriveFile(
+                file_id=str(file_path),
+                name=file_path.name,
+                mime_type=mime_type,
+                file_type=file_type,
+                content="",
+                metadata={"size": str(file_path.stat().st_size)},
+                error=f"Unsupported file type: {suffix}",
+            ))
+            continue
+
+        content, error = _read_local_file(file_path)
+        drive_files.append(DriveFile(
+            file_id=str(file_path),
+            name=file_path.name,
+            mime_type=mime_type,
+            file_type=file_type,
+            content=content,
+            metadata={"size": str(file_path.stat().st_size)},
+            error=error,
+        ))
+
+    return drive_files
+
+
+def ingest_uploaded_files(uploaded_files: list) -> List[DriveFile]:
+    """
+    Convert a list of Streamlit UploadedFile objects into DriveFile objects.
+    Reads content from the in-memory bytes.
+    """
+    drive_files: List[DriveFile] = []
+
+    for uf in uploaded_files:
+        name = uf.name
+        suffix = Path(name).suffix.lower()
+        mime_type, file_type = _EXT_MAP.get(suffix, ("application/octet-stream", FileType.UNKNOWN))
+
+        if file_type == FileType.UNKNOWN:
+            drive_files.append(DriveFile(
+                file_id=name,
+                name=name,
+                mime_type=mime_type,
+                file_type=file_type,
+                content="",
+                metadata={},
+                error=f"Unsupported file type: {suffix}",
+            ))
+            continue
+
+        content = ""
+        error = None
+        try:
+            raw = uf.read()
+            if file_type == FileType.PDF:
+                import io as _io
+                from pypdf import PdfReader
+                reader = PdfReader(_io.BytesIO(raw))
+                pages = [page.extract_text() or "" for page in reader.pages]
+                content = "\n\n".join(pages)
+            else:
+                content = raw.decode("utf-8", errors="replace")
+        except Exception as e:
+            error = f"Failed to read: {e}"
+
+        drive_files.append(DriveFile(
+            file_id=name,
+            name=name,
+            mime_type=mime_type,
+            file_type=file_type,
+            content=content,
+            metadata={},
+            error=error,
+        ))
 
     return drive_files
 

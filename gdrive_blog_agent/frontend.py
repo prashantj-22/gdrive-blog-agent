@@ -19,6 +19,7 @@ import streamlit as st
 
 from gdrive_blog_agent import config
 from gdrive_blog_agent.backend import app
+from gdrive_blog_agent.gdrive_client import ingest_uploaded_files
 
 
 # ============================================================
@@ -39,6 +40,10 @@ def parse_folder_id(raw: str) -> str:
     m = re.search(r"drive/folders/([a-zA-Z0-9_-]+)", raw)
     if m:
         return m.group(1)
+    # Match: https://drive.google.com/open?id=<ID> or ?id=<ID>
+    m = re.search(r"[?&]id=([a-zA-Z0-9_-]+)", raw)
+    if m:
+        return m.group(1)
     # Assume raw ID if no URL pattern found
     return raw
 
@@ -55,27 +60,26 @@ def bundle_zip(md_text: str, md_filename: str, images_dir: Path) -> bytes:
 
 
 def try_stream(graph_app, inputs: Dict[str, Any]) -> Iterator[Tuple[str, Any]]:
-    """Stream graph progress if available; else invoke."""
-    try:
-        for step in graph_app.stream(inputs, stream_mode="updates"):
-            yield ("updates", step)
-        out = graph_app.invoke(inputs)
-        yield ("final", out)
-        return
-    except Exception:
-        pass
-
+    """Stream graph progress and return final state without double-invoking."""
+    # Use values mode: each step yields the full state, last step is the final state
+    last_state = None
     try:
         for step in graph_app.stream(inputs, stream_mode="values"):
             yield ("values", step)
+            last_state = step
+        if last_state is not None:
+            yield ("final", last_state)
+        return
+    except Exception as e:
+        yield ("error", str(e))
+        return
+
+    # Fallback: invoke directly (only reached if stream not supported)
+    try:
         out = graph_app.invoke(inputs)
         yield ("final", out)
-        return
-    except Exception:
-        pass
-
-    out = graph_app.invoke(inputs)
-    yield ("final", out)
+    except Exception as e:
+        yield ("error", str(e))
 
 
 def extract_latest_state(current_state: Dict[str, Any], step_payload: Any) -> Dict[str, Any]:
@@ -197,24 +201,63 @@ def list_past_runs() -> List[Dict[str, Any]]:
 # Streamlit UI
 # ============================================================
 
+_SUPPORTED_UPLOAD_TYPES = ["txt", "md", "rst", "pdf", "csv", "tsv", "json", "yaml", "yml"]
+
 st.set_page_config(page_title="Google Drive Blog Agent", layout="wide")
 st.title("Google Drive Blog Agent")
 
 # --- Sidebar ---
 with st.sidebar:
-    st.header("Generate Blog from Drive")
+    st.header("Generate Blog")
 
-    # Auth status
-    token_path = config.GDRIVE_TOKEN_FILE
-    if token_path.exists():
-        st.success("Google Drive: authenticated")
-    else:
-        st.warning("Google Drive: not authenticated (will prompt on first run)")
-
-    folder_input = st.text_input(
-        "Google Drive Folder ID or URL",
-        value=config.DEFAULT_SOURCE_FOLDER_ID,
+    # --- Source type selector ---
+    source_type = st.radio(
+        "Input source",
+        options=["gdrive", "local", "upload"],
+        format_func=lambda x: {
+            "gdrive": "Google Drive folder",
+            "local":  "Local folder",
+            "upload": "Upload files",
+        }[x],
+        horizontal=True,
     )
+
+    folder_id = ""
+    uploaded_drive_files: list[dict] = []
+
+    if source_type == "gdrive":
+        # Auth status
+        token_path = config.GDRIVE_TOKEN_FILE
+        if token_path.exists():
+            st.success("Google Drive: authenticated")
+        else:
+            st.warning("Not authenticated — will prompt on first run")
+        folder_input = st.text_input(
+            "Folder ID or URL",
+            value=config.DEFAULT_SOURCE_FOLDER_ID,
+        )
+        folder_id = parse_folder_id(folder_input)
+
+    elif source_type == "local":
+        local_path = st.text_input(
+            "Local folder path",
+            placeholder="/home/user/my-notes",
+        )
+        folder_id = local_path.strip()
+        if folder_id and not Path(folder_id).is_dir():
+            st.warning(f"Folder not found: `{folder_id}`")
+
+    else:  # upload
+        st.caption(f"Supported: {', '.join('.' + e for e in _SUPPORTED_UPLOAD_TYPES)}")
+        upload_files = st.file_uploader(
+            "Choose files",
+            accept_multiple_files=True,
+            type=_SUPPORTED_UPLOAD_TYPES,
+        )
+        if upload_files:
+            st.caption(f"{len(upload_files)} file(s) selected")
+            uploaded_drive_files = [f.model_dump() for f in ingest_uploaded_files(upload_files)]
+
     as_of = st.date_input("As-of date", value=date.today())
     run_btn = st.button("Generate Blog", type="primary")
 
@@ -260,9 +303,12 @@ def log(msg: str):
 
 # --- Run the graph ---
 if run_btn:
-    folder_id = parse_folder_id(folder_input)
-    if not folder_id:
-        st.warning("Please enter a Google Drive folder ID or URL.")
+    # Validate source inputs
+    if source_type == "upload" and not uploaded_drive_files:
+        st.warning("Please upload at least one file.")
+        st.stop()
+    if source_type in ("gdrive", "local") and not folder_id:
+        st.warning("Please enter a folder path/URL.")
         st.stop()
 
     if errors:
@@ -271,7 +317,9 @@ if run_btn:
 
     inputs: Dict[str, Any] = {
         "folder_id": folder_id,
-        "drive_files": [],
+        "source_type": source_type,
+        # For upload source, pre-populate drive_files; otherwise ingest node fills it
+        "drive_files": uploaded_drive_files if source_type == "upload" else [],
         "ingest_summary": "",
         "blog_topic": "",
         "key_themes": [],
@@ -299,12 +347,22 @@ if run_btn:
 
     for kind, payload in try_stream(app, inputs):
         if kind in ("updates", "values"):
-            node_name = None
-            if isinstance(payload, dict) and len(payload) == 1 and isinstance(next(iter(payload.values())), dict):
-                node_name = next(iter(payload.keys()))
-            if node_name and node_name != last_node:
-                status.write(f"Node: `{node_name}`")
-                last_node = node_name
+            # "values" mode: payload is full state; detect changed keys for progress display
+            if kind == "values" and isinstance(payload, dict):
+                new_keys = {k for k, v in payload.items() if v != current_state.get(k)}
+                meaningful = [k for k in new_keys if k not in ("folder_id", "as_of", "sections")]
+                if meaningful and meaningful != [last_node]:
+                    status.write(f"Completed: `{'`, `'.join(meaningful)}`")
+                    last_node = str(meaningful)
+
+            # "updates" mode: payload is {"node_name": {updates}}
+            if kind == "updates":
+                node_name = None
+                if isinstance(payload, dict) and len(payload) == 1 and isinstance(next(iter(payload.values())), dict):
+                    node_name = next(iter(payload.keys()))
+                if node_name and node_name != last_node:
+                    status.write(f"Node: `{node_name}`")
+                    last_node = node_name
 
             current_state = extract_latest_state(current_state, payload)
 
@@ -327,6 +385,11 @@ if run_btn:
             st.session_state["last_out"] = out
             status.update(label="Done", state="complete", expanded=False)
             log("[final] received final state")
+
+        elif kind == "error":
+            status.update(label="Failed", state="error", expanded=True)
+            st.error(f"Graph execution failed: {payload}")
+            log(f"[error] {payload}")
 
 
 # --- Render last result ---
