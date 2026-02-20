@@ -48,6 +48,7 @@ def _build_llm():
 class State(TypedDict):
     folder_id: str          # Drive folder ID, local path, or "" for upload
     source_type: str        # "gdrive" | "local" | "upload"
+    user_prompt: str        # Optional free-text instructions from the user
 
     # Drive ingest
     drive_files: List[dict]
@@ -288,6 +289,9 @@ def orchestrator_node(state: State) -> dict:
         f"- {e.title} | {e.url}" for e in evidence[:16]
     ) if evidence else "None"
 
+    user_prompt = (state.get("user_prompt") or "").strip()
+    user_instructions = f"\nUser instructions: {user_prompt}" if user_prompt else ""
+
     plan = planner.invoke(
         [
             SystemMessage(content=ORCH_SYSTEM_DRIVE),
@@ -296,7 +300,8 @@ def orchestrator_node(state: State) -> dict:
                     f"Blog topic: {state['blog_topic']}\n"
                     f"Key themes: {state['key_themes']}\n"
                     f"Mode: {state['mode']}\n"
-                    f"As-of: {state['as_of']}\n\n"
+                    f"As-of: {state['as_of']}"
+                    f"{user_instructions}\n\n"
                     f"Source materials:\n{source_text}\n\n"
                     f"Web evidence:\n{evidence_text}"
                 )
@@ -329,6 +334,7 @@ def fanout(state: State):
                 "blog_topic": state["blog_topic"],
                 "mode": state["mode"],
                 "as_of": state["as_of"],
+                "user_prompt": state.get("user_prompt") or "",
                 "plan": state["plan"].model_dump(),
                 "evidence": [e.model_dump() for e in state.get("evidence", [])],
                 "drive_files": drive_files_truncated[:10],
@@ -381,6 +387,9 @@ def worker_node(payload: dict) -> dict:
             source_excerpts.append(f"[{f['name']}]: {f.get('content', '')[:2000]}")
     source_text = "\n\n".join(source_excerpts[:8])
 
+    user_prompt = (payload.get("user_prompt") or "").strip()
+    user_instructions = f"\nUser instructions: {user_prompt}" if user_prompt else ""
+
     section_md = llm.invoke(
         [
             SystemMessage(content=WORKER_SYSTEM),
@@ -393,7 +402,8 @@ def worker_node(payload: dict) -> dict:
                     f"Constraints: {plan.constraints}\n"
                     f"Topic: {payload['blog_topic']}\n"
                     f"Mode: {payload.get('mode')}\n"
-                    f"As-of: {payload.get('as_of')}\n\n"
+                    f"As-of: {payload.get('as_of')}"
+                    f"{user_instructions}\n\n"
                     f"Section title: {task.title}\n"
                     f"Goal: {task.goal}\n"
                     f"Target words: {task.target_words}\n"
@@ -445,13 +455,17 @@ def decide_images(state: State) -> dict:
     plan = state["plan"]
     assert plan is not None
 
+    user_prompt = (state.get("user_prompt") or "").strip()
+    user_instructions = f"\nUser instructions for images: {user_prompt}" if user_prompt else ""
+
     image_plan = planner.invoke(
         [
             SystemMessage(content=DECIDE_IMAGES_SYSTEM),
             HumanMessage(
                 content=(
                     f"Blog kind: {plan.blog_kind}\n"
-                    f"Topic: {state['blog_topic']}\n\n"
+                    f"Topic: {state['blog_topic']}"
+                    f"{user_instructions}\n\n"
                     "Insert placeholders + propose image prompts.\n\n"
                     f"{merged_md}"
                 )

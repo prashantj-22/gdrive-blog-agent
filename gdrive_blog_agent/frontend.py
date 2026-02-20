@@ -258,6 +258,16 @@ with st.sidebar:
             st.caption(f"{len(upload_files)} file(s) selected")
             uploaded_drive_files = [f.model_dump() for f in ingest_uploaded_files(upload_files)]
 
+    st.divider()
+    user_prompt = st.text_area(
+        "Instructions (optional)",
+        placeholder=(
+            "e.g. Write in a casual tone for beginner developers. "
+            "Include code examples. Use minimalist diagrams for images."
+        ),
+        height=120,
+    )
+
     as_of = st.date_input("As-of date", value=date.today())
     run_btn = st.button("Generate Blog", type="primary")
 
@@ -318,6 +328,7 @@ if run_btn:
     inputs: Dict[str, Any] = {
         "folder_id": folder_id,
         "source_type": source_type,
+        "user_prompt": user_prompt.strip(),
         # For upload source, pre-populate drive_files; otherwise ingest node fills it
         "drive_files": uploaded_drive_files if source_type == "upload" else [],
         "ingest_summary": "",
